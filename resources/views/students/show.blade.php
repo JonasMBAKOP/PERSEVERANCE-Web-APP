@@ -19,7 +19,7 @@
 
 @section('content')
 
-<div x-data="{ tab: 'info' }">
+<div x-data="studentTransferPage(@js($transferPreview))">
 
 {{-- ══════════════════════════════════════════════════════════════════════ --}}
 {{-- EN-TÊTE                                                                 --}}
@@ -107,7 +107,7 @@
             {{-- Bouton Transférer --}}
             @can('manage-students')
             @if($activeEnrollment)
-            <div x-data="{ showTransferModal: false }" class="relative">
+            <div class="relative">
                 <button type="button" @click="showTransferModal = true"
                         class="flex items-center gap-2 px-4 py-2 rounded-lg
                                border border-gray-200 text-sm font-medium
@@ -135,7 +135,7 @@
                                 <label class="block text-sm font-semibold text-gray-700 mb-2">
                                     Classe de destination
                                 </label>
-                                <select name="new_class_id" required
+                                <select name="new_class_id" x-model="selectedClassId" required
                                         class="w-full rounded-lg border border-gray-300 px-4 py-2.5
                                                text-sm text-gray-800 focus:border-[#1A3A6B]
                                                focus:ring-2 focus:ring-[#1A3A6B]/20">
@@ -154,6 +154,58 @@
                                 @enderror
                             </div>
 
+                            <div x-show="selectedTarget" x-cloak class="mb-6 max-h-80 space-y-4 overflow-y-auto pr-1">
+                                <section class="rounded-xl border border-amber-200 bg-amber-50 p-4">
+                                    <h4 class="text-xs font-black uppercase tracking-wide text-amber-900">
+                                        Matière(s) absente(s) dans la classe cible
+                                    </h4>
+                                    <p class="mt-1 text-xs text-amber-800">
+                                        Les notes listées ici ne pourront pas être reprises dans la nouvelle classe. Relevez-les avant de confirmer.
+                                    </p>
+                                    <p x-show="missingSubjects.length === 0" class="mt-3 text-sm text-amber-900">
+                                        Aucune matière actuelle n’est absente de cette classe.
+                                    </p>
+                                    <ul x-show="missingSubjects.length > 0" class="mt-3 space-y-3">
+                                        <template x-for="item in missingSubjects" :key="item.key">
+                                            <li class="border-l-2 border-amber-400 pl-3">
+                                                <p class="text-sm font-bold text-amber-950" x-text="item.name"></p>
+                                                <p x-show="item.grades.length === 0" class="mt-1 text-xs text-amber-800">
+                                                    Aucune note enregistrée dans cette matière.
+                                                </p>
+                                                <ul x-show="item.grades.length > 0" class="mt-1 space-y-1">
+                                                    <template x-for="(grade, index) in item.grades" :key="item.key + '-' + index">
+                                                        <li class="text-xs text-amber-900">
+                                                            <span x-text="grade.evaluation || 'Évaluation' "></span>
+                                                            <span> : </span>
+                                                            <strong x-text="grade.isAbsent ? 'Absent(e)' : (grade.grade === null ? 'Note non saisie' : grade.grade)"></strong>
+                                                        </li>
+                                                    </template>
+                                                </ul>
+                                            </li>
+                                        </template>
+                                    </ul>
+                                </section>
+
+                                <section class="rounded-xl border border-sky-200 bg-sky-50 p-4">
+                                    <h4 class="text-xs font-black uppercase tracking-wide text-sky-900">
+                                        Matière(s) de la classe cible mais absente(s) dans la classe actuelle
+                                    </h4>
+                                    <p class="mt-1 text-xs text-sky-800">
+                                        Ces matières existent dans la classe de destination, mais aucune note de l’ancienne classe ne leur sera associée.
+                                    </p>
+                                    <p x-show="destinationOnlySubjects.length === 0" class="mt-3 text-sm text-sky-900">
+                                        La classe cible ne comporte pas de matière supplémentaire.
+                                    </p>
+                                    <ul x-show="destinationOnlySubjects.length > 0" class="mt-3 space-y-1">
+                                        <template x-for="subject in destinationOnlySubjects" :key="subject.key">
+                                            <li class="text-sm font-semibold text-sky-950">
+                                                <span class="mr-2">-</span><span x-text="subject.name"></span>
+                                            </li>
+                                        </template>
+                                    </ul>
+                                </section>
+                            </div>
+
                             <div class="flex gap-3 justify-end">
                                 <button type="button" @click="showTransferModal = false"
                                         class="px-4 py-2 rounded-lg border border-gray-300
@@ -161,7 +213,8 @@
                                                hover:bg-gray-50 transition-colors">
                                     Annuler
                                 </button>
-                                <button type="submit"
+                                <button type="submit" :disabled="!selectedTarget"
+                                    :class="selectedTarget ? '' : 'cursor-not-allowed opacity-50'"
                                         class="px-4 py-2 rounded-lg text-white text-sm font-semibold
                                                transition-colors"
                                         style="background-color:#1A3A6B;">
@@ -1187,3 +1240,61 @@
 </div>{{-- end x-data --}}
 
 @endsection
+
+@push('scripts')
+<script>
+function studentTransferPage(data) {
+    const normalizeName = (name) => String(name ?? '')
+        .trim()
+        .replace(/\s+/g, ' ')
+        .toLocaleLowerCase('fr');
+
+    return {
+        tab: 'info',
+        showTransferModal: false,
+        selectedClassId: '',
+
+        get selectedTarget() {
+            return (data.targetClasses || []).find((item) => String(item.id) === String(this.selectedClassId)) || null;
+        },
+
+        get missingSubjects() {
+            if (!this.selectedTarget) return [];
+
+            const targetNames = new Set(this.selectedTarget.subjects.map(normalizeName));
+            const missing = new Map();
+            const getItem = (name) => {
+                const key = normalizeName(name);
+                if (!key) return null;
+                if (!missing.has(key)) missing.set(key, { key, name: String(name).trim(), grades: [] });
+                return missing.get(key);
+            };
+
+            (data.sourceSubjects || []).forEach((name) => {
+                if (!targetNames.has(normalizeName(name))) getItem(name);
+            });
+
+            (data.sourceGrades || []).forEach((grade) => {
+                if (targetNames.has(normalizeName(grade.subject))) return;
+                getItem(grade.subject)?.grades.push(grade);
+            });
+
+            return [...missing.values()].sort((left, right) => left.name.localeCompare(right.name, 'fr'));
+        },
+
+        get destinationOnlySubjects() {
+            if (!this.selectedTarget) return [];
+
+            const sourceNames = new Set((data.sourceSubjects || []).map(normalizeName));
+            const unique = new Map();
+            this.selectedTarget.subjects.forEach((name) => {
+                const key = normalizeName(name);
+                if (key && !sourceNames.has(key) && !unique.has(key)) unique.set(key, { key, name });
+            });
+
+            return [...unique.values()].sort((left, right) => left.name.localeCompare(right.name, 'fr'));
+        },
+    };
+}
+</script>
+@endpush

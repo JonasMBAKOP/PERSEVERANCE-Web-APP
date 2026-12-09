@@ -9,6 +9,7 @@ use App\Models\AcademicYear;
 use App\Models\AuditLog;
 use App\Models\ClassGroup;
 use App\Models\ClassSubject;
+use App\Models\Grade;
 use App\Models\InfirmaryVisit;
 use App\Models\Section;
 use App\Models\Student;
@@ -410,14 +411,48 @@ class StudentController extends Controller
         $canEnroll  = $this->enrollments->canEnrollInActiveYear($student);
         $transferClasses = $activeYear
             ? ClassGroup::where('academic_year_id', $activeYear->id)
-                ->with('level.section')
+                ->with([
+                    'level.section',
+                    'classSubjects' => fn ($query) => $query
+                        ->where('is_active', true)
+                        ->with('subject'),
+                ])
                 ->orderBy('name')
                 ->get()
             : collect();
 
+        $transferPreview = [
+            'sourceSubjects' => $activeEnrollment?->classGroup?->classSubjects
+                ->map(fn ($classSubject) => $classSubject->subject?->name_fr)
+                ->filter()
+                ->values()
+                ->all() ?? [],
+            'sourceGrades' => $activeEnrollment?->grades
+                ->map(fn ($grade) => [
+                    'subject' => $grade->classSubject?->subject?->name_fr,
+                    'evaluation' => $grade->sequence?->label,
+                    'grade' => $grade->grade !== null ? (string) $grade->grade : null,
+                    'isAbsent' => (bool) $grade->is_absent,
+                ])
+                ->filter(fn ($grade) => filled($grade['subject']))
+                ->values()
+                ->all() ?? [],
+            'targetClasses' => $transferClasses
+                ->map(fn ($class) => [
+                    'id' => $class->id,
+                    'subjects' => $class->classSubjects
+                        ->map(fn ($classSubject) => $classSubject->subject?->name_fr)
+                        ->filter()
+                        ->values()
+                        ->all(),
+                ])
+                ->values()
+                ->all(),
+        ];
+
         return view('students.show', compact(
             'student', 'activeEnrollment', 'previousEnrollment',
-            'activeYear', 'isEditable', 'canEnroll', 'transferClasses'
+            'activeYear', 'isEditable', 'canEnroll', 'transferClasses', 'transferPreview'
         ));
     }
 
@@ -719,6 +754,9 @@ class StudentController extends Controller
                 $student = $enrollment->student;
                 $oldEnrollmentData = $enrollment->toArray();
                 $oldClass = $enrollment->classGroup;
+                $oldGrades = Grade::with('classSubject.subject')
+                    ->where('student_enrollment_id', $enrollment->id)
+                    ->get();
                 $oldPayments = StudentPayment::with('feeInstallment')
                     ->where('student_enrollment_id', $enrollment->id)
                     ->orderBy('id')
@@ -759,6 +797,7 @@ class StudentController extends Controller
                     'transfer_destination'   => $newClass->full_name,
                 ]);
 
+                $this->restoreTransferGrades($oldGrades, $newEnrollment, $newClass);
                 $this->restoreTransferRows($newEnrollment, $newClass, $relatedRows);
 
                 $this->restoreTransferPayments($newEnrollment, $newClass, $oldPayments);
@@ -835,6 +874,43 @@ class StudentController extends Controller
             "L'élève a été transféré avec succès dans la nouvelle classe.");
     }
 
+    private function restoreTransferGrades($grades, StudentEnrollment $newEnrollment, ClassGroup $newClass): void
+    {
+        $targetSubjectsByName = [];
+        foreach ($newClass->classSubjects()->where('is_active', true)->with('subject')->get() as $classSubject) {
+            $name = $this->normalizeSubjectName($classSubject->subject?->name_fr);
+            if ($name !== '' && ! array_key_exists($name, $targetSubjectsByName)) {
+                $targetSubjectsByName[$name] = $classSubject;
+            }
+        }
+
+        $gradesToInsert = [];
+        foreach ($grades as $grade) {
+            $name = $this->normalizeSubjectName($grade->classSubject?->subject?->name_fr);
+            $targetSubject = $targetSubjectsByName[$name] ?? null;
+            if (! $targetSubject) {
+                continue;
+            }
+
+            $attributes = $grade->getAttributes();
+            unset($attributes['id']);
+            $attributes['student_enrollment_id'] = $newEnrollment->id;
+            $attributes['class_subject_id'] = $targetSubject->id;
+            $gradesToInsert[] = $attributes;
+        }
+
+        if ($gradesToInsert !== []) {
+            Grade::insert($gradesToInsert);
+        }
+    }
+
+    private function normalizeSubjectName(?string $name): string
+    {
+        $normalized = preg_replace('/\s+/u', ' ', trim((string) $name));
+
+        return mb_strtolower($normalized ?? '', 'UTF-8');
+    }
+
     // ── CHANGEMENT DE STATUT ──────────────────────────────────────────────
     /**
      * Capture and restore every active-year record owned by an enrollment.
@@ -862,6 +938,10 @@ class StudentController extends Controller
 
     private function assertTransferTablesSupportTransactions(): void
     {
+        if (DB::getDriverName() !== 'mysql') {
+            return;
+        }
+
         foreach ([
             'students', 'student_enrollments', 'student_payments',
             'student_subjects', 'grades', 'absences', 'bulletin_reports',

@@ -26,6 +26,10 @@ return new class extends Migration
 
     public function up(): void
     {
+        if (DB::getDriverName() !== 'mysql') {
+            return;
+        }
+
         $grammar = DB::connection()->getQueryGrammar();
 
         foreach ($this->tables as $table) {

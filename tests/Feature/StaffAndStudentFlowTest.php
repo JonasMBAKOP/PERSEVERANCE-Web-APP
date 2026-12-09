@@ -5,6 +5,9 @@ namespace Tests\Feature;
 use App\Models\AcademicYear;
 use App\Models\ClassGroup;
 use App\Models\ClassSubject;
+use App\Models\FeeInstallment;
+use App\Models\FeeStructure;
+use App\Models\Grade;
 use App\Models\Level;
 use App\Models\Section;
 use App\Models\Sequence;
@@ -410,7 +413,7 @@ class StaffAndStudentFlowTest extends TestCase
         $response->assertSee('Mathématiques');
     }
 
-    public function test_transfer_deletes_related_payments_for_the_old_enrollment()
+    public function test_transfer_moves_matching_subject_grades_and_payment_to_destination_class()
     {
         $admin = User::factory()->create();
         $admin->assignRole('super-admin');
@@ -421,12 +424,91 @@ class StaffAndStudentFlowTest extends TestCase
         $sourceClass = ClassGroup::factory()->create([
             'academic_year_id' => $year->id,
             'level_id'        => $level->id,
+            'name'            => 'Transfer Source',
             'max_students'    => 50,
         ]);
         $destinationClass = ClassGroup::factory()->create([
             'academic_year_id' => $year->id,
             'level_id'        => $level->id,
+            'name'            => 'Transfer Destination',
             'max_students'    => 50,
+        ]);
+        $feeStructure = FeeStructure::create([
+            'academic_year_id' => $year->id,
+            'class_group_id' => $destinationClass->id,
+            'total_amount' => 50000,
+        ]);
+        FeeInstallment::create([
+            'fee_structure_id' => $feeStructure->id,
+            'installment_number' => 1,
+            'label' => 'Tranche 1',
+            'amount' => 50000,
+        ]);
+
+        $category = SubjectCategory::factory()->create();
+        $sourceMath = Subject::create([
+            'subject_category_id' => $category->id,
+            'code' => 'XFER-MATH-SRC',
+            'name_fr' => 'Mathématiques',
+            'name_en' => 'Mathematics',
+        ]);
+        $targetMath = Subject::create([
+            'subject_category_id' => $category->id,
+            'code' => 'XFER-MATH-DST',
+            'name_fr' => 'MATHÉMATIQUES',
+            'name_en' => 'Mathematics',
+        ]);
+        $sourcePhysics = Subject::create([
+            'subject_category_id' => $category->id,
+            'code' => 'XFER-PHYSICS',
+            'name_fr' => 'Physique',
+            'name_en' => 'Physics',
+        ]);
+        $targetChemistry = Subject::create([
+            'subject_category_id' => $category->id,
+            'code' => 'XFER-CHEMISTRY',
+            'name_fr' => 'Chimie',
+            'name_en' => 'Chemistry',
+        ]);
+        $sourceMathClassSubject = ClassSubject::create([
+            'class_group_id' => $sourceClass->id,
+            'subject_id' => $sourceMath->id,
+            'coefficient' => 2,
+            'is_active' => true,
+        ]);
+        ClassSubject::create([
+            'class_group_id' => $destinationClass->id,
+            'subject_id' => $targetMath->id,
+            'coefficient' => 5,
+            'is_active' => true,
+        ]);
+        $sourcePhysicsClassSubject = ClassSubject::create([
+            'class_group_id' => $sourceClass->id,
+            'subject_id' => $sourcePhysics->id,
+            'coefficient' => 3,
+            'is_active' => true,
+        ]);
+        ClassSubject::create([
+            'class_group_id' => $destinationClass->id,
+            'subject_id' => $targetChemistry->id,
+            'coefficient' => 1,
+            'is_active' => true,
+        ]);
+
+        $trimester = Trimester::create([
+            'academic_year_id' => $year->id,
+            'number' => 1,
+            'label' => 'Trimestre 1',
+            'start_date' => now()->subMonths(2)->toDateString(),
+            'end_date' => now()->addMonths(2)->toDateString(),
+        ]);
+        $sequence = Sequence::create([
+            'academic_year_id' => $year->id,
+            'trimester_id' => $trimester->id,
+            'number' => 1,
+            'label' => 'Séquence 1',
+            'start_date' => now()->subDays(10)->toDateString(),
+            'end_date' => now()->addDays(10)->toDateString(),
         ]);
 
         $student = Student::factory()->create();
@@ -435,6 +517,18 @@ class StaffAndStudentFlowTest extends TestCase
             'academic_year_id' => $year->id,
             'class_group_id'   => $sourceClass->id,
             'status'           => 'active',
+        ]);
+        Grade::create([
+            'student_enrollment_id' => $enrollment->id,
+            'class_subject_id' => $sourceMathClassSubject->id,
+            'sequence_id' => $sequence->id,
+            'grade' => 13.25,
+        ]);
+        Grade::create([
+            'student_enrollment_id' => $enrollment->id,
+            'class_subject_id' => $sourcePhysicsClassSubject->id,
+            'sequence_id' => $sequence->id,
+            'grade' => 8.5,
         ]);
 
         StudentPayment::create([
@@ -449,6 +543,15 @@ class StaffAndStudentFlowTest extends TestCase
             'notes'                 => 'Transfer payment',
         ]);
 
+        $preview = $this->actingAs($admin)->get(route('students.show', $student));
+        $preview->assertOk();
+        $preview->assertSee('Matière(s) absente(s) dans la classe cible');
+        $preview->assertSee('Physique');
+        $preview->assertSee('Séquence 1');
+        $preview->assertSee('8.50');
+        $preview->assertSee('Matière(s) de la classe cible mais absente(s) dans la classe actuelle');
+        $preview->assertSee('Chimie');
+
         $response = $this->actingAs($admin)->patch(route('students.enrollments.transfer', $enrollment), [
             'new_class_id' => $destinationClass->id,
             'transfer_reason' => 'Changement de classe',
@@ -456,7 +559,31 @@ class StaffAndStudentFlowTest extends TestCase
 
         $response->assertRedirect(route('students.index'));
         $this->assertSame(0, StudentPayment::where('student_enrollment_id', $enrollment->id)->count());
-        $this->assertNull(StudentEnrollment::withTrashed()->find($enrollment->id));
+        $this->assertNull(StudentEnrollment::find($enrollment->id));
+        $this->assertSame(1, Student::whereKey($student->id)->count());
+
+        $newEnrollment = StudentEnrollment::where('student_id', $student->id)
+            ->where('academic_year_id', $year->id)
+            ->where('status', 'active')
+            ->firstOrFail();
+        $this->assertSame($destinationClass->id, $newEnrollment->class_group_id);
+        $transferredGrades = Grade::where('student_enrollment_id', $newEnrollment->id)->get();
+        $this->assertCount(1, $transferredGrades);
+        $this->assertSame($sequence->id, $transferredGrades->first()->sequence_id);
+        $this->assertSame(
+            (int) ClassSubject::where('class_group_id', $destinationClass->id)
+                ->where('subject_id', $targetMath->id)
+                ->value('id'),
+            (int) $transferredGrades->first()->class_subject_id
+        );
+        $this->assertSame(13.25, (float) $transferredGrades->first()->grade);
+
+        $transferredPayment = StudentPayment::where('student_enrollment_id', $newEnrollment->id)
+            ->whereNull('parent_payment_id')
+            ->firstOrFail();
+        $this->assertSame(5000, (int) $transferredPayment->amount_paid);
+        $this->assertTrue((bool) $transferredPayment->is_bulk);
+        $this->assertNotSame('RCP-TEST-2', $transferredPayment->receipt_number);
     }
 
     public function test_econome_cannot_access_staff_creation_or_edit_routes(): void
