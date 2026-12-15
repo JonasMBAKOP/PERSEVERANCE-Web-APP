@@ -283,15 +283,9 @@
         </button>
         @endcan
 
-        <button type="button"
-                @click="
-                    if (!classId) { alert('Veuillez d\'abord choisir une classe'); return; }
-                    let url = '/livrets/bulk?class_group_id=' + classId;
-                    selected.forEach(id => {
-                        url += '&student_ids[]=' + id;
-                    });
-                    window.open(url, '_blank');
-                "
+        <button type="submit"
+                formaction="{{ route('livrets.bulk') }}"
+                formtarget="_blank"
                 :disabled="!classId"
                 :class="classId
                     ? 'opacity-100 cursor-pointer hover:shadow-md'

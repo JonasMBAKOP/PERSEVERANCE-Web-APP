@@ -13,16 +13,50 @@ use Illuminate\Support\Collection;
 
 class GradeCalculationService
 {
+    private array $gradesByEnrollment = [];
+
+    private array $classGradesBySubjectSequence = [];
+
+    private function gradesForEnrollment(int $enrollmentId): Collection
+    {
+        if (! array_key_exists($enrollmentId, $this->gradesByEnrollment)) {
+            $this->gradesByEnrollment[$enrollmentId] = Grade::where('student_enrollment_id', $enrollmentId)
+                ->with('classSubject.subject')
+                ->get()
+                ->keyBy(fn (Grade $grade) => $grade->class_subject_id . ':' . $grade->sequence_id);
+        }
+
+        return $this->gradesByEnrollment[$enrollmentId];
+    }
+
+    private function gradeForEnrollment(int $enrollmentId, int $classSubjectId, int $sequenceId): ?Grade
+    {
+        return $this->gradesForEnrollment($enrollmentId)[$classSubjectId . ':' . $sequenceId] ?? null;
+    }
+
+    private function classGradesForSubjectSequence(
+        int $classSubjectId,
+        int $sequenceId,
+        Collection $enrollmentIds
+    ): Collection {
+        $key = $classSubjectId . ':' . $sequenceId . ':' . $enrollmentIds->implode(',');
+
+        return $this->classGradesBySubjectSequence[$key] ??= Grade::where('class_subject_id', $classSubjectId)
+            ->where('sequence_id', $sequenceId)
+            ->whereIn('student_enrollment_id', $enrollmentIds)
+            ->whereNotNull('grade')
+            ->orderByDesc('grade')
+            ->get();
+    }
+
     /**
      * Calcule les moyennes par matière pour un élève sur une séquence donnée.
      * Retourne une collection [class_subject_id => ['grade'=>, 'coef'=>, 'subject'=>]]
      */
     public function sequenceGrades(StudentEnrollment $enrollment, Sequence $sequence): Collection
     {
-        return Grade::where('student_enrollment_id', $enrollment->id)
-            ->where('sequence_id', $sequence->id)
-            ->with('classSubject.subject')
-            ->get()
+        return $this->gradesForEnrollment((int) $enrollment->id)
+            ->filter(fn (Grade $grade) => (int) $grade->sequence_id === (int) $sequence->id)
             ->keyBy('class_subject_id');
     }
 
@@ -54,13 +88,9 @@ class GradeCalculationService
      */
     public function calculateTrimesterSubjectGrade(int $enrollmentId, int $classSubjectId, Collection $sequences): ?float
     {
-        $grades = $sequences->map(function($seq) use ($enrollmentId, $classSubjectId) {
-            return Grade::where([
-                'student_enrollment_id' => $enrollmentId,
-                'class_subject_id'      => $classSubjectId,
-                'sequence_id'           => $seq->id,
-            ])->first();
-        });
+        $grades = $sequences->map(fn ($sequence) =>
+            $this->gradeForEnrollment($enrollmentId, $classSubjectId, (int) $sequence->id)
+        );
 
         $validGrades = $grades->filter(
             fn($g) => $g && $g->grade !== null && !$g->is_absent
@@ -150,23 +180,23 @@ class GradeCalculationService
             'academic_year_id' => $classGroup->academic_year_id,
             'status'           => 'active',
         ])->get();
+        $allEnrollmentIds = $allEnrollments->pluck('id');
 
         $details = collect();
 
         foreach ($classSubjects as $cs) {
-            $grade = Grade::where([
-                'student_enrollment_id' => $enrollment->id,
-                'class_subject_id'      => $cs->id,
-                'sequence_id'           => $sequence->id,
-            ])->first();
+            $grade = $this->gradeForEnrollment(
+                (int) $enrollment->id,
+                (int) $cs->id,
+                (int) $sequence->id
+            );
 
             // Rang dans la matière (parmi toute la classe)
-            $classGrades = Grade::where('class_subject_id', $cs->id)
-                ->where('sequence_id', $sequence->id)
-                ->whereIn('student_enrollment_id', $allEnrollments->pluck('id'))
-                ->whereNotNull('grade')
-                ->orderByDesc('grade')
-                ->get();
+            $classGrades = $this->classGradesForSubjectSequence(
+                (int) $cs->id,
+                (int) $sequence->id,
+                $allEnrollmentIds
+            );
 
             $rank = null;
             if ($grade && $grade->grade !== null) {

@@ -1,0 +1,150 @@
+<?php
+
+namespace App\Jobs;
+
+use App\Http\Controllers\BulletinController;
+use App\Http\Controllers\LivretController;
+use App\Models\AuditLog;
+use App\Models\BulkDocumentExport;
+use App\Models\ClassGroup;
+use App\Models\StudentEnrollment;
+use Illuminate\Bus\Queueable;
+use Illuminate\Contracts\Queue\ShouldQueue;
+use Illuminate\Foundation\Bus\Dispatchable;
+use Illuminate\Queue\InteractsWithQueue;
+use Illuminate\Queue\SerializesModels;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Storage;
+use Throwable;
+
+class GenerateBulkDocumentExport implements ShouldQueue
+{
+    use Dispatchable, InteractsWithQueue, Queueable, SerializesModels;
+
+    public int $tries = 1;
+
+    public int $timeout = 1800;
+
+    public function __construct(public string $exportId)
+    {
+    }
+
+    public function handle(): void
+    {
+        $export = BulkDocumentExport::findOrFail($this->exportId);
+        $export->update(['status' => 'processing', 'error_message' => null]);
+        $path = 'bulk-exports/' . $export->id . '.html';
+
+        try {
+            set_time_limit(1800);
+            $classGroup = ClassGroup::with(['level.section', 'academicYear'])
+                ->findOrFail($export->class_group_id);
+
+            $enrollmentQuery = StudentEnrollment::where([
+                'class_group_id' => $classGroup->id,
+                'academic_year_id' => $classGroup->academic_year_id,
+                'status' => StudentEnrollment::STATUS_ACTIVE,
+            ])->with('student');
+
+            if ($export->student_ids !== null) {
+                $enrollmentQuery->whereIn('id', $export->student_ids);
+            }
+
+            $enrollments = $enrollmentQuery->get();
+            if ($export->document_type === 'bulletins') {
+                $bulletinController = app(BulletinController::class);
+                $enrollments = $bulletinController->sortEnrollmentsByMerit(
+                    $enrollments,
+                    $classGroup,
+                    (string) $export->period_type,
+                    $export->sequence_id ? (int) $export->sequence_id : null,
+                    $export->trimester_id ? (int) $export->trimester_id : null
+                );
+            } else {
+                $enrollments = $enrollments->sortBy('student.last_name')->values();
+            }
+
+            $total = $enrollments->count();
+            if ($total === 0) {
+                throw new \RuntimeException('Aucun élève inscrit actif n’a été trouvé pour cette génération.');
+            }
+            $export->update(['total_students' => $total]);
+
+            $livretController = $export->document_type === 'livrets'
+                ? app(LivretController::class)
+                : null;
+            $wrapper = $export->document_type === 'bulletins'
+                ? view('bulletins.bulk-print', ['bulletins' => collect(), 'classGroup' => $classGroup])->render()
+                : view('livrets.bulk', [
+                    'livrets' => collect(),
+                    'livretsCount' => $total,
+                    'classGroup' => $classGroup,
+                ])->render();
+            $marker = '<!-- bulk-document-pages -->';
+            if (! str_contains($wrapper, $marker)) {
+                throw new \RuntimeException('Le modèle d’impression ne contient pas le marqueur de pages.');
+            }
+            [$header, $footer] = explode($marker, $wrapper, 2);
+
+            if (! Storage::disk('local')->put($path, $header)) {
+                throw new \RuntimeException('Le document temporaire n’a pas pu être créé.');
+            }
+
+            foreach ($enrollments as $index => $enrollment) {
+                if ($export->document_type === 'bulletins') {
+                    $document = $bulletinController->buildBulletinData(
+                        $enrollment,
+                        (string) $export->period_type,
+                        $export->sequence_id ? (int) $export->sequence_id : null,
+                        $export->trimester_id ? (int) $export->trimester_id : null,
+                        false
+                    );
+                    $page = view('bulletins.partials.pdf-page', $document)->render();
+                } else {
+                    $document = $livretController->buildLivretData($enrollment);
+                    $page = view('livrets.partials.livret-page', $document + ['forPdf' => false])->render();
+                }
+
+                if (! Storage::disk('local')->append($path, $page)) {
+                    throw new \RuntimeException('Une page n’a pas pu être ajoutée au document.');
+                }
+                $processed = $index + 1;
+                $export->update(['processed_students' => $processed]);
+            }
+
+            if ($export->document_type === 'bulletins') {
+                AuditLog::log('bulletins_generated', $classGroup);
+            }
+
+            if (! Storage::disk('local')->append($path, $footer)) {
+                throw new \RuntimeException('Le document final n’a pas pu être fermé correctement.');
+            }
+
+            $export->update([
+                'status' => 'completed',
+                'processed_students' => $total,
+                'output_path' => $path,
+                'completed_at' => now(),
+            ]);
+        } catch (Throwable $exception) {
+            Storage::disk('local')->delete($path);
+            $export->update([
+                'status' => 'failed',
+                'error_message' => 'La génération a échoué. Réessayez ou contactez l’administrateur.',
+            ]);
+            Log::error('Bulk document export failed.', [
+                'export_id' => $export->id,
+                'document_type' => $export->document_type,
+                'exception' => $exception,
+            ]);
+        }
+    }
+
+    public function failed(?Throwable $exception): void
+    {
+        BulkDocumentExport::whereKey($this->exportId)->update([
+            'status' => 'failed',
+            'error_message' => 'La génération a échoué. Réessayez ou contactez l’administrateur.',
+        ]);
+    }
+}

@@ -17,6 +17,7 @@
 <body>
 @include('students.documents.partials.print-toolbar')
 
+<!-- bulk-document-pages -->
 @foreach($bulletins as $b)
     @include('bulletins.partials.pdf-page', $b)
 @endforeach

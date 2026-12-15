@@ -40,6 +40,18 @@ composer run dev
 
 Ouvrez ensuite `http://127.0.0.1:8100`.
 
+## Génération des bulletins et livrets en masse
+
+Les générations sont traitées dans la queue database pour éviter de garder la requête web ouverte pendant tout le calcul. En production, définir `QUEUE_CONNECTION=database` et `DB_QUEUE_RETRY_AFTER=1860`. En développement, `composer run dev` démarre déjà un worker.
+
+En production, configurez un processus persistant avec :
+
+```bash
+php artisan queue:work database --queue=documents,default --sleep=2 --tries=1 --timeout=1800
+```
+
+Si l’hébergement ne permet pas de processus persistants, planifiez cette commande avec `--stop-when-empty` au moyen d’une tâche cron. Sans worker, les tâches restent en attente; la page de suivi l’indique.
+
 ## Données de l'établissement
 
 Le seeding ne reprend ni l'adresse, ni les agréments, ni les coordonnées de COPTAN. Après la première connexion, complétez-les depuis **Paramètres** et chargez le logo officiel de LA PERSEVERANCE PLUS.

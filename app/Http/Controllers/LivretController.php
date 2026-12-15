@@ -4,6 +4,8 @@ namespace App\Http\Controllers;
 
 use App\Models\AcademicYear;
 use App\Models\AppreciationScale;
+use App\Jobs\GenerateBulkDocumentExport;
+use App\Models\BulkDocumentExport;
 use App\Models\ClassGroup;
 use App\Models\Grade;
 use App\Models\Sequence;
@@ -30,32 +32,42 @@ class LivretController extends Controller
     // ── GÉNÉRATION EN MASSE ────────────────────────────────────────────────
     public function bulk(Request $request)
     {
+        set_time_limit(300);
         $classGroupId = $request->integer('class_group_id');
         abort_if(! $classGroupId, 422, 'Aucune classe sélectionnée.');
 
         $classGroup = ClassGroup::with(['level.section', 'academicYear'])
             ->findOrFail($classGroupId);
 
-        $enrollments = StudentEnrollment::where([
+        $enrollmentQuery = StudentEnrollment::where([
             'class_group_id'   => $classGroup->id,
             'academic_year_id' => $classGroup->academic_year_id,
             'status'           => 'active',
-        ])->with('student')
-          ->get()
-          ->sortBy('student.last_name');
+        ]);
 
         if ($request->filled('student_ids')) {
-            $enrollments = $enrollments->whereIn('id', $request->student_ids);
+            $studentIds = $request->input('student_ids');
+            abort_unless(is_array($studentIds), 422, 'La sélection des élèves est invalide.');
+            $enrollmentQuery->whereIn('id', $studentIds);
         }
 
-        abort_if($enrollments->isEmpty(), 404, 'Aucun élève trouvé.');
+        $totalStudents = $enrollmentQuery->count();
+        abort_if($totalStudents === 0, 404, 'Aucun élève trouvé.');
 
-        $allLivrets = $enrollments->map(fn($enr) => $this->buildLivretData($enr))->values();
-
-        return view('livrets.bulk', [
-            'livrets'    => $allLivrets,
-            'classGroup' => $classGroup,
+        $export = BulkDocumentExport::create([
+            'user_id' => auth()->id(),
+            'class_group_id' => $classGroup->id,
+            'document_type' => 'livrets',
+            'student_ids' => $request->filled('student_ids')
+                ? array_map('intval', $request->input('student_ids'))
+                : null,
+            'total_students' => $totalStudents,
+            'status' => 'queued',
         ]);
+
+        GenerateBulkDocumentExport::dispatch($export->id)->onQueue('documents');
+
+        return view('bulk-exports.progress', compact('export'));
     }
 
     // ── CONSTRUCTION DES DONNÉES ──────────────────────────────────────────
@@ -67,6 +79,7 @@ class LivretController extends Controller
             'classGroup.academicYear',
             'classGroup.titularStaff',
             'academicYear',
+            'grades',
         ]);
 
         $classGroup   = $enrollment->classGroup;
@@ -145,11 +158,10 @@ class LivretController extends Controller
 
                     // Notes séquentielles
                     foreach ($sequences as $seq) {
-                        $grade = Grade::where([
-                            'student_enrollment_id' => $enrollment->id,
-                            'class_subject_id'      => $cs->id,
-                            'sequence_id'           => $seq->id,
-                        ])->first();
+                        $grade = $enrollment->grades->first(fn (Grade $item) =>
+                            (int) $item->class_subject_id === (int) $cs->id
+                            && (int) $item->sequence_id === (int) $seq->id
+                        );
 
                         if ($grade && $grade->is_absent) {
                             $colValues[$seq->id] = 'ABS';

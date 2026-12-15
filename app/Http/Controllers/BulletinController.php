@@ -3,8 +3,10 @@
 namespace App\Http\Controllers;
 
 use App\Http\Requests\GenerateBulletinRequest;
+use App\Jobs\GenerateBulkDocumentExport;
 use App\Models\AcademicYear;
 use App\Models\AuditLog;
+use App\Models\BulkDocumentExport;
 use App\Models\BulletinReport;
 use App\Models\BulletinSubjectDetail;
 use App\Models\ClassGroup;
@@ -111,49 +113,42 @@ class BulletinController extends Controller
     // ── GÉNÉRATION EN MASSE (CLASSE ENTIÈRE) ───────────────────────────────
     public function bulkPdf(GenerateBulletinRequest $request)
     {
+        set_time_limit(300);
         $classGroup = ClassGroup::with('level.section')
-            ->find($request->class_group_id);
+            ->findOrFail($request->class_group_id);
 
-        $enrollments = StudentEnrollment::where([
+        $enrollmentQuery = StudentEnrollment::where([
             'class_group_id'   => $classGroup->id,
             'academic_year_id' => $classGroup->academic_year_id,
             'status'           => 'active',
-        ])->with('student')->get();
+        ]);
 
-        $enrollments = $this->sortEnrollmentsByMerit(
-            $enrollments,
-            $classGroup,
-            $request->type,
-            $request->sequence_id,
-            $request->trimester_id
-        );
-
-        // Filtrer si sélection partielle
         if ($request->filled('student_ids')) {
-            $enrollments = $enrollments->whereIn('id', $request->student_ids);
+            $enrollmentQuery->whereIn('id', $request->input('student_ids'));
         }
 
-        if ($enrollments->isEmpty()) {
+        $totalStudents = $enrollmentQuery->count();
+        if ($totalStudents === 0) {
             return back()->with('error', 'Aucun élève sélectionné.');
         }
 
-        $allBulletins = [];
-        foreach ($enrollments as $enr) {
-            $allBulletins[] = $this->buildBulletinData(
-                $enr,
-                $request->type,
-                $request->sequence_id,
-                $request->trimester_id,
-                false
-            );
-        }
-
-        AuditLog::log('bulletins_generated', $classGroup);
-
-        return view('bulletins.bulk-print', [
-            'bulletins'  => $allBulletins,
-            'classGroup' => $classGroup,
+        $export = BulkDocumentExport::create([
+            'user_id' => Auth::id(),
+            'class_group_id' => $classGroup->id,
+            'document_type' => 'bulletins',
+            'period_type' => $request->type,
+            'sequence_id' => $request->sequence_id,
+            'trimester_id' => $request->trimester_id,
+            'student_ids' => $request->filled('student_ids')
+                ? array_map('intval', $request->input('student_ids'))
+                : null,
+            'total_students' => $totalStudents,
+            'status' => 'queued',
         ]);
+
+        GenerateBulkDocumentExport::dispatch($export->id)->onQueue('documents');
+
+        return view('bulk-exports.progress', compact('export'));
     }
 
     private function getSequenceOfficialTitle(string $label): string
@@ -172,7 +167,7 @@ class BulletinController extends Controller
     }
 
     // ── CONSTRUCTION DES DONNÉES DU BULLETIN ────────────────────────────────
-    private function buildBulletinData(
+    public function buildBulletinData(
         StudentEnrollment $enrollment,
         string $type,
         ?int $sequenceId,
@@ -526,7 +521,7 @@ class BulletinController extends Controller
         return null;
     }
 
-    private function sortEnrollmentsByMerit($enrollments, $classGroup, string $type, ?int $sequenceId, ?int $trimesterId)
+    public function sortEnrollmentsByMerit($enrollments, $classGroup, string $type, ?int $sequenceId, ?int $trimesterId)
     {
         $averageResolver = function (StudentEnrollment $enrollment) use ($type, $sequenceId, $trimesterId) {
             if ($type === 'sequentiel' && $sequenceId) {
@@ -542,9 +537,14 @@ class BulletinController extends Controller
             return $this->calc->yearAverage($enrollment);
         };
 
-        return collect($enrollments)->sort(function (StudentEnrollment $left, StudentEnrollment $right) use ($averageResolver) {
-            $leftAverage = $averageResolver($left);
-            $rightAverage = $averageResolver($right);
+        return collect($enrollments)
+            ->map(fn (StudentEnrollment $enrollment) => [
+                'enrollment' => $enrollment,
+                'average' => $averageResolver($enrollment),
+            ])
+            ->sort(function (array $left, array $right) {
+            $leftAverage = $left['average'];
+            $rightAverage = $right['average'];
 
             if ($leftAverage !== null && $rightAverage === null) return -1;
             if ($leftAverage === null && $rightAverage !== null) return 1;
@@ -552,11 +552,15 @@ class BulletinController extends Controller
                 return $leftAverage > $rightAverage ? -1 : 1;
             }
 
-            $leftName = mb_strtoupper(trim(($left->student->last_name ?? '') . ' ' . ($left->student->first_name ?? '')), 'UTF-8');
-            $rightName = mb_strtoupper(trim(($right->student->last_name ?? '') . ' ' . ($right->student->first_name ?? '')), 'UTF-8');
+            $leftEnrollment = $left['enrollment'];
+            $rightEnrollment = $right['enrollment'];
+            $leftName = mb_strtoupper(trim(($leftEnrollment->student->last_name ?? '') . ' ' . ($leftEnrollment->student->first_name ?? '')), 'UTF-8');
+            $rightName = mb_strtoupper(trim(($rightEnrollment->student->last_name ?? '') . ' ' . ($rightEnrollment->student->first_name ?? '')), 'UTF-8');
 
             return strcoll($leftName, $rightName);
-        })->values();
+        })
+            ->pluck('enrollment')
+            ->values();
     }
 
     private function trimesterRank($classGroup, $enrollment, $trimester): array
