@@ -18,13 +18,21 @@ use App\Models\StudentEnrollment;
 use App\Models\Trimester;
 use App\Models\Staff;
 use App\Services\GradeCalculationService;
+use App\Support\InlineImage;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\URL;
 use Barryvdh\DomPDF\Facade\Pdf;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Storage;
 
 class BulletinController extends Controller
 {
+    public const HONOR_ROLL_MINIMUM = 14;
+
+    public const ENCOURAGEMENT_MINIMUM = 14;
+
+    public const CONGRATULATIONS_MINIMUM = 15;
+
     public function __construct(
         private GradeCalculationService $calc
     ) {
@@ -113,6 +121,124 @@ class BulletinController extends Controller
     // ── GÉNÉRATION EN MASSE (CLASSE ENTIÈRE) ───────────────────────────────
     public function bulkPdf(GenerateBulletinRequest $request)
     {
+        return $this->queueBulkExport($request, 'bulletins');
+    }
+
+    public function bulkHonorRolls(GenerateBulletinRequest $request)
+    {
+        set_time_limit(1800);
+
+        $classGroup = ClassGroup::with(['level.section', 'academicYear'])
+            ->findOrFail($request->class_group_id);
+        $enrollmentQuery = StudentEnrollment::where([
+            'class_group_id' => $classGroup->id,
+            'academic_year_id' => $classGroup->academic_year_id,
+            'status' => StudentEnrollment::STATUS_ACTIVE,
+        ])->with(['student', 'classGroup.level.section']);
+
+        $enrollments = $enrollmentQuery->get();
+        if ($enrollments->isEmpty()) {
+            return back()->with('error', 'Aucun élève actif n’a été trouvé dans cette classe.');
+        }
+
+        $selectedEnrollmentIds = $request->filled('student_ids')
+            ? array_map('intval', $request->input('student_ids'))
+            : null;
+        $rows = $this->averageRowsByMerit(
+            $enrollments,
+            $classGroup,
+            (string) $request->type,
+            $request->sequence_id ? (int) $request->sequence_id : null,
+            $request->trimester_id ? (int) $request->trimester_id : null
+        )->values()->map(fn (array $row, int $index) => $row + ['rank' => $index + 1]);
+
+        $eligibleRows = $rows
+            ->filter(fn (array $row) => $row['average'] !== null
+                && $row['average'] >= self::HONOR_ROLL_MINIMUM
+                && ($selectedEnrollmentIds === null
+                    || in_array((int) $row['enrollment']->id, $selectedEnrollmentIds, true)))
+            ->values();
+        $periodLabel = $this->honorRollPeriodLabel(
+            $classGroup,
+            (string) $request->type,
+            $request->sequence_id ? (int) $request->sequence_id : null,
+            $request->trimester_id ? (int) $request->trimester_id : null
+        );
+        $school = \App\Models\SchoolSetting::instance();
+        $principalName = $this->principalName();
+        $certificates = $eligibleRows->map(fn (array $row) => $this->honorRollCertificateData(
+            $row['enrollment'],
+            (float) $row['average'],
+            (int) $row['rank'],
+            (string) $request->type,
+            $periodLabel,
+            $school,
+            $principalName
+        ));
+
+        return view('honor-rolls.bulk-print', [
+            'certificates' => $certificates,
+            'isAnglophone' => $classGroup->level?->section?->isAnglophone() ?? false,
+            'emptyMessage' => $certificates->isEmpty()
+                ? (($classGroup->level?->section?->isAnglophone() ?? false)
+                    ? 'No selected student meets the honor roll threshold (minimum average: '
+                        . number_format(self::HONOR_ROLL_MINIMUM, 2, '.', ',') . '/20).'
+                    : 'Aucun élève sélectionné ne remplit la condition du tableau d’honneur (moyenne minimale de '
+                        . number_format(self::HONOR_ROLL_MINIMUM, 2, ',', ' ') . '/20).')
+                : null,
+        ]);
+    }
+
+    public function honorRoll(Request $request, StudentEnrollment $enrollment)
+    {
+        $type = (string) $request->input('type', 'sequentiel');
+        abort_unless(in_array($type, ['sequentiel', 'trimestriel', 'annuel'], true), 404);
+
+        $enrollment->loadMissing([
+            'student',
+            'classGroup.level.section',
+            'classGroup.academicYear',
+        ]);
+        abort_unless($enrollment->isActive(), 404);
+        $classGroup = $enrollment->classGroup;
+
+        $sequenceId = $request->integer('sequence_id') ?: null;
+        $trimesterId = $request->integer('trimester_id') ?: null;
+        $enrollments = StudentEnrollment::where([
+            'class_group_id' => $classGroup->id,
+            'academic_year_id' => $classGroup->academic_year_id,
+            'status' => StudentEnrollment::STATUS_ACTIVE,
+        ])->with(['student', 'classGroup.level.section'])->get();
+        $rows = $this->averageRowsByMerit($enrollments, $classGroup, $type, $sequenceId, $trimesterId);
+        $rankedRows = $rows->values()->map(fn (array $row, int $index) => $row + ['rank' => $index + 1]);
+        $row = $rankedRows->first(
+            fn (array $item) => (int) $item['enrollment']->id === (int) $enrollment->id
+        );
+        abort_unless(
+            $row && $row['average'] !== null && $row['average'] >= self::HONOR_ROLL_MINIMUM,
+            404
+        );
+
+        $periodLabel = $this->honorRollPeriodLabel($classGroup, $type, $sequenceId, $trimesterId);
+        $certificate = $this->honorRollCertificateData(
+            $enrollment,
+            (float) $row['average'],
+            (int) $row['rank'],
+            $type,
+            $periodLabel,
+            \App\Models\SchoolSetting::instance(),
+            $this->principalName()
+        );
+
+        return view('honor-rolls.bulk-print', [
+            'certificates' => collect([$certificate]),
+            'isAnglophone' => $classGroup->level?->section?->isAnglophone() ?? false,
+            'emptyMessage' => null,
+        ]);
+    }
+
+    private function queueBulkExport(GenerateBulletinRequest $request, string $documentType)
+    {
         set_time_limit(300);
         $classGroup = ClassGroup::with('level.section')
             ->findOrFail($request->class_group_id);
@@ -135,7 +261,7 @@ class BulletinController extends Controller
         $export = BulkDocumentExport::create([
             'user_id' => Auth::id(),
             'class_group_id' => $classGroup->id,
-            'document_type' => 'bulletins',
+            'document_type' => $documentType,
             'period_type' => $request->type,
             'sequence_id' => $request->sequence_id,
             'trimester_id' => $request->trimester_id,
@@ -172,7 +298,8 @@ class BulletinController extends Controller
         string $type,
         ?int $sequenceId,
         ?int $trimesterId,
-        bool $forPdf = false
+        bool $forPdf = false,
+        bool $inlineImages = false
     ): array {
         $enrollment->load([
             'student',
@@ -187,15 +314,7 @@ class BulletinController extends Controller
         $phones     = \App\Models\SchoolPhone::orderByDesc('is_primary')->get();
         $agreements = \App\Models\SchoolAgreement::orderBy('cycle')->get();
 
-        $principalName = \App\Models\Staff::whereHas('positions', function ($q) {
-            $q->where('position', 'directeur');
-        })->first()?->full_name;
-
-        if (!$principalName) {
-            $principalName = \App\Models\Staff::whereHas('positions', function ($q) {
-                $q->where('position', 'prefet_des_etudes');
-            })->first()?->full_name ?? '—';
-        }
+        $principalName = $this->principalName();
 
         if ($type === 'sequentiel') {
             $sequence  = Sequence::with('trimester')->find($sequenceId);
@@ -312,7 +431,11 @@ class BulletinController extends Controller
             'distinction'  => $distinction,
             'appreciation' => $average !== null
                 ? \App\Models\AppreciationScale::forGrade($average) : null,
-            'studentPhoto'  => $this->studentPhotoPath($enrollment->student, $forPdf),
+            'studentPhoto'  => $this->studentPhotoPath($enrollment->student, $forPdf, $inlineImages),
+            'inlineImages' => $inlineImages,
+            'honorRollMinimum' => self::HONOR_ROLL_MINIMUM,
+            'encouragementMinimum' => self::ENCOURAGEMENT_MINIMUM,
+            'congratulationsMinimum' => self::CONGRATULATIONS_MINIMUM,
             'parentContacts'=> $this->buildParentContactLines($enrollment->student),
             'documentTitle' => $documentTitle,
             'documentTitleEn' => $documentTitleEn,
@@ -476,14 +599,20 @@ class BulletinController extends Controller
         });
     }
 
-    private function studentPhotoPath($student, bool $forPdf = false): ?string
+    private function studentPhotoPath($student, bool $forPdf = false, bool $inlineImages = false): ?string
     {
         if ($student->photo) {
-            $storagePath = public_path('storage/' . ltrim($student->photo, '/'));
-            if (! file_exists($storagePath)) {
+            $relativePath = ltrim($student->photo, '/');
+            $publicDisk = Storage::disk('public');
+            if (! $publicDisk->exists($relativePath)) {
                 return null;
             }
 
+            if ($inlineImages) {
+                return InlineImage::fromPublicDisk($relativePath);
+            }
+
+            $storagePath = $publicDisk->path($relativePath);
             if ($forPdf) {
                 return 'file://' . str_replace('\\', '/', $storagePath);
             }
@@ -523,44 +652,153 @@ class BulletinController extends Controller
 
     public function sortEnrollmentsByMerit($enrollments, $classGroup, string $type, ?int $sequenceId, ?int $trimesterId)
     {
-        $averageResolver = function (StudentEnrollment $enrollment) use ($type, $sequenceId, $trimesterId) {
-            if ($type === 'sequentiel' && $sequenceId) {
-                $sequence = Sequence::find($sequenceId);
-                return $sequence ? $this->calc->sequenceAverage($enrollment, $sequence) : null;
-            }
+        return $this->averageRowsByMerit($enrollments, $classGroup, $type, $sequenceId, $trimesterId)
+            ->pluck('enrollment')
+            ->values();
+    }
 
-            if ($type === 'trimestriel' && $trimesterId) {
-                $trimester = Trimester::find($trimesterId);
-                return $trimester ? $this->calc->trimesterAverage($enrollment, $trimester) : null;
-            }
-
-            return $this->calc->yearAverage($enrollment);
-        };
+    private function averageRowsByMerit(
+        $enrollments,
+        ClassGroup $classGroup,
+        string $type,
+        ?int $sequenceId,
+        ?int $trimesterId
+    ) {
+        [$sequence, $trimester] = $this->honorRollPeriodModels(
+            $classGroup,
+            $type,
+            $sequenceId,
+            $trimesterId
+        );
 
         return collect($enrollments)
             ->map(fn (StudentEnrollment $enrollment) => [
                 'enrollment' => $enrollment,
-                'average' => $averageResolver($enrollment),
+                'average' => match ($type) {
+                    'sequentiel' => $sequence ? $this->calc->sequenceAverage($enrollment, $sequence) : null,
+                    'trimestriel' => $trimester ? $this->calc->trimesterAverage($enrollment, $trimester) : null,
+                    'annuel' => $this->calc->yearAverage($enrollment),
+                    default => null,
+                },
             ])
             ->sort(function (array $left, array $right) {
-            $leftAverage = $left['average'];
-            $rightAverage = $right['average'];
+                $leftAverage = $left['average'];
+                $rightAverage = $right['average'];
 
-            if ($leftAverage !== null && $rightAverage === null) return -1;
-            if ($leftAverage === null && $rightAverage !== null) return 1;
-            if ($leftAverage !== null && $rightAverage !== null && abs($leftAverage - $rightAverage) > 0.001) {
-                return $leftAverage > $rightAverage ? -1 : 1;
-            }
+                if ($leftAverage !== null && $rightAverage === null) return -1;
+                if ($leftAverage === null && $rightAverage !== null) return 1;
+                if ($leftAverage !== null && $rightAverage !== null && abs($leftAverage - $rightAverage) > 0.001) {
+                    return $leftAverage > $rightAverage ? -1 : 1;
+                }
 
-            $leftEnrollment = $left['enrollment'];
-            $rightEnrollment = $right['enrollment'];
-            $leftName = mb_strtoupper(trim(($leftEnrollment->student->last_name ?? '') . ' ' . ($leftEnrollment->student->first_name ?? '')), 'UTF-8');
-            $rightName = mb_strtoupper(trim(($rightEnrollment->student->last_name ?? '') . ' ' . ($rightEnrollment->student->first_name ?? '')), 'UTF-8');
+                $leftEnrollment = $left['enrollment'];
+                $rightEnrollment = $right['enrollment'];
+                $leftName = mb_strtoupper(trim(($leftEnrollment->student->last_name ?? '') . ' ' . ($leftEnrollment->student->first_name ?? '')), 'UTF-8');
+                $rightName = mb_strtoupper(trim(($rightEnrollment->student->last_name ?? '') . ' ' . ($rightEnrollment->student->first_name ?? '')), 'UTF-8');
 
-            return strcoll($leftName, $rightName);
-        })
-            ->pluck('enrollment')
+                return strcoll($leftName, $rightName);
+            })
             ->values();
+    }
+
+    private function honorRollPeriodModels(
+        ClassGroup $classGroup,
+        string $type,
+        ?int $sequenceId,
+        ?int $trimesterId
+    ): array {
+        if ($type === 'sequentiel' && $sequenceId) {
+            $sequence = Sequence::with('trimester.sequences')
+                ->where('academic_year_id', $classGroup->academic_year_id)
+                ->find($sequenceId);
+
+            return [$sequence, null];
+        }
+
+        if ($type === 'trimestriel' && $trimesterId) {
+            $trimester = Trimester::with('sequences')
+                ->where('academic_year_id', $classGroup->academic_year_id)
+                ->find($trimesterId);
+
+            return [null, $trimester];
+        }
+
+        return [null, null];
+    }
+
+    private function honorRollPeriodLabel(
+        ClassGroup $classGroup,
+        string $type,
+        ?int $sequenceId,
+        ?int $trimesterId
+    ): string {
+        [$sequence, $trimester] = $this->honorRollPeriodModels(
+            $classGroup,
+            $type,
+            $sequenceId,
+            $trimesterId
+        );
+
+        if ($type === 'sequentiel') {
+            abort_unless($sequence, 422, 'Séquence invalide pour cette année scolaire.');
+
+            return $sequence->label;
+        }
+
+        if ($type === 'trimestriel') {
+            abort_unless($trimester, 422, 'Trimestre invalide pour cette année scolaire.');
+
+            return $trimester->label;
+        }
+
+        return 'Année scolaire';
+    }
+
+    private function honorRollCertificateData(
+        StudentEnrollment $enrollment,
+        float $average,
+        int $rank,
+        string $type,
+        string $periodLabel,
+        \App\Models\SchoolSetting $school,
+        string $principalName
+    ): array {
+        $enrollment->loadMissing([
+        'student',
+        'classGroup.level.section',
+        'classGroup.academicYear',
+        ]);
+
+        return [
+        'enrollment' => $enrollment,
+        'classGroup' => $enrollment->classGroup,
+        'school' => $school,
+        'academicYear' => $enrollment->classGroup->academicYear ?? $enrollment->academicYear,
+        'principalName' => $principalName,
+        'type' => $type,
+        'periodLabel' => $periodLabel,
+        'average' => $average,
+        'rankInfo' => ['rank' => $rank],
+        'appreciation' => \App\Models\AppreciationScale::forGrade($average),
+        'studentPhoto' => $this->studentPhotoPath($enrollment->student, false, true),
+        'encouragementMinimum' => self::ENCOURAGEMENT_MINIMUM,
+        'congratulationsMinimum' => self::CONGRATULATIONS_MINIMUM,
+        ];
+    }
+
+    private function principalName(): string
+    {
+        $principalName = \App\Models\Staff::whereHas('positions', function ($query) {
+        $query->where('position', 'directeur');
+        })->first()?->full_name;
+
+        if (! $principalName) {
+        $principalName = \App\Models\Staff::whereHas('positions', function ($query) {
+            $query->where('position', 'prefet_des_etudes');
+        })->first()?->full_name ?? '—';
+        }
+
+        return $principalName;
     }
 
     private function trimesterRank($classGroup, $enrollment, $trimester): array
@@ -681,8 +919,20 @@ class BulletinController extends Controller
     {
         $classId    = (int)$request->input('class_id');
         $activeYear = AcademicYear::active();
+        $type = (string) $request->input('type', 'sequentiel');
 
-        if (!$classId || !$activeYear) {
+        if (! $classId || ! $activeYear) {
+            return response()->json(['students' => []]);
+        }
+
+        if (! in_array($type, ['sequentiel', 'trimestriel', 'annuel'], true)) {
+            return response()->json(['message' => 'Type de période invalide.'], 422);
+        }
+
+        $classGroup = ClassGroup::with(['level.section', 'academicYear'])
+            ->where('academic_year_id', $activeYear->id)
+            ->find($classId);
+        if (! $classGroup) {
             return response()->json(['students' => []]);
         }
 
@@ -690,16 +940,31 @@ class BulletinController extends Controller
             'class_group_id'   => $classId,
             'academic_year_id' => $activeYear->id,
             'status'           => 'active',
-        ])->with('student')
-        ->get()
-        ->sortBy('student.last_name')
-        ->map(fn($e) => [
-            'id'        => $e->id,
-            'full_name' => $e->student->full_name,
-            'matricule' => $e->student->matricule,
-            'gender'    => $e->student->gender,
-        ])->values();
+        ])->with(['student', 'classGroup.level.section'])
+        ->get();
+        $rows = $this->averageRowsByMerit(
+            $enrollments,
+            $classGroup,
+            $type,
+            $request->integer('sequence_id') ?: null,
+            $request->integer('trimester_id') ?: null
+        );
+        $eligibleEnrollmentIds = $rows
+            ->filter(fn (array $row) => $row['average'] !== null && $row['average'] >= self::HONOR_ROLL_MINIMUM)
+            ->mapWithKeys(fn (array $row) => [(int) $row['enrollment']->id => true]);
+        $students = $enrollments
+            ->sortBy('student.last_name')
+            ->map(fn ($enrollment) => [
+                'id' => $enrollment->id,
+                'full_name' => $enrollment->student->full_name,
+                'matricule' => $enrollment->student->matricule,
+                'gender' => $enrollment->student->gender,
+                'honor_roll_eligible' => $eligibleEnrollmentIds->has((int) $enrollment->id),
+            ])->values();
 
-        return response()->json(['students' => $enrollments]);
+        return response()->json([
+            'students' => $students,
+            'honor_roll_count' => $eligibleEnrollmentIds->count(),
+        ]);
     }
 }

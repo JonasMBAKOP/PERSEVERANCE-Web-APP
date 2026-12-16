@@ -1,4 +1,6 @@
 @php
+    $isPdf = $forPdf ?? false;
+    $inlineImages = $inlineImages ?? false;
     $schoolNameFr = strtoupper($school->full_name);
     $schoolNameEn = strtoupper($school->full_name_en ?: 'NTANKEU POLYVALENT COLLEGE');
     $ministryFr = strtoupper($school->ministry ?: 'MINISTERE DES ENSEIGNEMENTS SECONDAIRES');
@@ -11,19 +13,30 @@
         : collect();
     $logoSrc = null;
     if ($school->logo) {
-        $storagePath = public_path('storage/' . $school->logo);
-        if (file_exists($storagePath)) {
-            $logoSrc = $forPdf ?? false ? $storagePath : asset('storage/' . $school->logo);
+        $logoPath = str_replace('\\', '/', ltrim($school->logo, '/'));
+        $publicDisk = \Illuminate\Support\Facades\Storage::disk('public');
+        if ($publicDisk->exists($logoPath)) {
+            $storagePath = $publicDisk->path($logoPath);
+            $logoSrc = $inlineImages
+                ? \App\Support\InlineImage::fromPublicDisk($logoPath)
+                : ($isPdf ? $storagePath : asset('storage/' . $logoPath));
         }
     }
-    if (! $logoSrc && file_exists(public_path('images/logo.jpg'))) {
-        $logoSrc = $forPdf ?? false ? public_path('images/logo.jpg') : asset('images/logo.jpg');
+    $fallbackLogoPath = public_path('images/logo.jpg');
+    if (! $logoSrc && file_exists($fallbackLogoPath)) {
+        $logoSrc = $inlineImages
+            ? \App\Support\InlineImage::fromAbsolutePath($fallbackLogoPath)
+            : ($isPdf ? $fallbackLogoPath : asset('images/logo.jpg'));
     }
     $sealSrc = null;
     if ($school->signature_seal) {
-        $sealPath = public_path('storage/' . $school->signature_seal);
-        if (file_exists($sealPath)) {
-            $sealSrc = $forPdf ?? false ? $sealPath : asset('storage/' . $school->signature_seal);
+        $sealPath = str_replace('\\', '/', ltrim($school->signature_seal, '/'));
+        $publicDisk = \Illuminate\Support\Facades\Storage::disk('public');
+        if ($publicDisk->exists($sealPath)) {
+            $sealFilePath = $publicDisk->path($sealPath);
+            $sealSrc = $inlineImages
+                ? \App\Support\InlineImage::fromPublicDisk($sealPath)
+                : ($isPdf ? $sealFilePath : asset('storage/' . $sealPath));
         }
     }
 
@@ -562,7 +575,7 @@
                         <td class="col-subject">
                             <div style="display: flex; justify-content: space-between; align-items: baseline; gap: 8px; white-space: nowrap;">
                                 <span style="font-weight: bold; color: #111827; white-space: nowrap;">{{ $detail['subject']->name_fr }}</span>
-                                <span style="font-size: 7.5px; color: #6B7280; font-style: italic; white-space: nowrap;">{{ $detail['teacher'] ?? '—' }}</span>
+                                <span style="font-size: 7.5px; color: #000000 !important; font-style: italic; white-space: nowrap;">{{ $detail['teacher'] ?? '—' }}</span>
                             </div>
                         </td>
 
@@ -812,26 +825,13 @@
             <div style="text-align:center; font-size:7px; font-weight:900; text-transform:uppercase; letter-spacing:.06em; color:#1A3A6B; margin-bottom:3px; border-bottom:1px solid #E5E7EB; padding-bottom:2px;">
                 TRAVAIL / <span style="font-style:italic; font-weight:600; color:#6B7280;">ACADEMIC WORK</span>
             </div>
-            <div class="work-badges">
-                @php
-                    $workItems = [
-                        ['fr' => "Tableau d'honneur", 'en' => 'Honor Roll'],
-                        ['fr' => 'Encouragement', 'en' => 'Encouragement'],
-                        ['fr' => 'Félicitation', 'en' => 'Congratulation'],
-                        ['fr' => 'Avertissement', 'en' => 'Warning'],
-                        ['fr' => 'Blâme', 'en' => 'Serious Warning'],
-                        ['fr' => 'Consigne', 'en' => 'Suspension'],
-                        ['fr' => 'Exclusion', 'en' => 'Exclusion'],
-                    ];
-                    $councilCode = $council?->code ?? null;
-                @endphp
-                @foreach($workItems as $wi)
-                <div class="work-badge" style="{{ ($councilCode && stripos($wi['fr'], $councilCode) !== false) ? 'background:#EFF6FF; border-color: #4A86C8;' : '' }}">
-                    <div class="wbfr">{{ $wi['fr'] }}</div>
-                    <div class="wben">{{ $wi['en'] }}</div>
-                </div>
-                @endforeach
-            </div>
+            @include('bulletins.partials.work-badges', [
+                'average' => $average,
+                'honorRollMinimum' => $honorRollMinimum,
+                'encouragementMinimum' => $encouragementMinimum,
+                'congratulationsMinimum' => $congratulationsMinimum,
+                'councilCode' => $council?->code,
+            ])
         </div>
 
         {{-- ── CONDUITE / CONDUCT ── --}}

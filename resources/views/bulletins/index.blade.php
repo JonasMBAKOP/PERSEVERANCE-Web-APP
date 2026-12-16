@@ -86,7 +86,7 @@
                                tracking-wider mb-1.5">
                     Type de bulletin <span class="text-red-500">*</span>
                 </label>
-                <select name="type" x-model="type"
+                <select name="type" x-model="type" @change="onPeriodChange()"
                         class="w-full px-3 py-2.5 border border-gray-200
                                rounded-xl text-sm focus:outline-none bg-white">
                     <option value="sequentiel">Séquentiel</option>
@@ -101,7 +101,7 @@
                                tracking-wider mb-1.5">
                     Séquence <span class="text-red-500">*</span>
                 </label>
-                <select name="sequence_id" x-model="sequenceId"
+                <select name="sequence_id" x-model="sequenceId" @change="onPeriodChange()"
                         class="w-full px-3 py-2.5 border border-gray-200
                                rounded-xl text-sm focus:outline-none bg-white">
                     <option value="">— Choisir —</option>
@@ -119,7 +119,7 @@
                                tracking-wider mb-1.5">
                     Trimestre <span class="text-red-500">*</span>
                 </label>
-                <select name="trimester_id" x-model="trimesterId"
+                <select name="trimester_id" x-model="trimesterId" @change="onPeriodChange()"
                         class="w-full px-3 py-2.5 border border-gray-200
                                rounded-xl text-sm focus:outline-none bg-white">
                     <option value="">— Choisir —</option>
@@ -199,7 +199,7 @@
         <template x-if="students.length > 0">
             <div class="divide-y divide-gray-50 max-h-80 overflow-x-auto overflow-y-auto">
                 <template x-for="s in students" :key="s.id">
-                    <div class="flex min-w-[680px] items-center justify-between px-5 py-3 hover:bg-gray-50 transition-colors">
+                    <div class="flex min-w-[760px] items-center justify-between px-5 py-3 hover:bg-gray-50 transition-colors">
                         <label class="flex items-center gap-3 cursor-pointer flex-1 min-w-0">
                             <input type="checkbox" name="student_ids[]" :value="s.id"
                                    x-model="selected"
@@ -216,19 +216,42 @@
                         </label>
                         <div class="flex items-center gap-2">
                             <button type="button"
+                                    :disabled="loadingStudents || !periodSelected"
                                     @click="
-                                        if (!periodSelected) { alert(type === 'sequentiel' ? 'Veuillez choisir une séquence' : 'Veuillez choisir un trimestre'); return; }
-                                        let url = '/bulletins/' + s.id + '?type=' + type;
-                                        if (type === 'sequentiel') url += '&sequence_id=' + sequenceId;
-                                        if (type === 'trimestriel') url += '&trimester_id=' + trimesterId;
+                                        if (loadingStudents || !periodSelected) return;
+                                        let url = '/bulletins/' + s.id + '?type=' + encodeURIComponent(type);
+                                        if (type === 'sequentiel') url += '&sequence_id=' + encodeURIComponent(sequenceId);
+                                        if (type === 'trimestriel') url += '&trimester_id=' + encodeURIComponent(trimesterId);
                                         window.open(url, '_blank');
                                     "
-                                    class="no-print text-xs font-bold px-3 py-1.5 rounded-lg border border-gray-200 text-gray-600 hover:bg-gray-100 flex-shrink-0 transition-colors">
-                                Visualiser Bulletin
+                                    :class="loadingStudents || !periodSelected
+                                        ? 'opacity-40 cursor-not-allowed'
+                                        : 'hover:opacity-90 cursor-pointer'"
+                                    :title="!periodSelected ? 'Choisissez une période' : 'Visualiser le bulletin individuel'"
+                                    class="no-print whitespace-nowrap text-xs font-bold px-3 py-1.5 rounded-lg text-white flex-shrink-0 transition-colors"
+                                    style="background-color:#E87722;">
+                                Bulletin individuel
+                            </button>
+                            <button type="button"
+                                    :disabled="loadingStudents || !periodSelected || !s.honor_roll_eligible"
+                                    @click="
+                                        if (loadingStudents || !periodSelected || !s.honor_roll_eligible) return;
+                                        let url = '/bulletins/' + s.id + '/honor-roll?type=' + encodeURIComponent(type);
+                                        if (type === 'sequentiel') url += '&sequence_id=' + encodeURIComponent(sequenceId);
+                                        if (type === 'trimestriel') url += '&trimester_id=' + encodeURIComponent(trimesterId);
+                                        window.open(url, '_blank');
+                                    "
+                                    :class="loadingStudents || !periodSelected || !s.honor_roll_eligible
+                                        ? 'opacity-40 cursor-not-allowed'
+                                        : 'hover:opacity-90 cursor-pointer'"
+                                    :title="!periodSelected ? 'Choisissez une période' : (!s.honor_roll_eligible ? 'Moyenne insuffisante pour le tableau d’honneur' : 'Visualiser le tableau d’honneur')"
+                                    class="no-print whitespace-nowrap text-xs font-bold px-3 py-1.5 rounded-lg text-white flex-shrink-0 transition-colors"
+                                    style="background-color:#1A3A6B;">
+                                Tableau d’honneur
                             </button>
                             <button type="button"
                                     @click="window.open('/livrets/' + s.id, '_blank')"
-                                    class="no-print text-xs font-bold px-3 py-1.5 rounded-lg text-white hover:opacity-90 flex-shrink-0 transition-colors"
+                                    class="no-print whitespace-nowrap text-xs font-bold px-3 py-1.5 rounded-lg text-white hover:opacity-90 flex-shrink-0 transition-colors"
                                     style="background-color: #1A3A6B;">
                                 Livret Scolaire
                             </button>
@@ -257,7 +280,29 @@
             </svg>
             <span x-text="selected.length > 0
                 ? 'Générer ' + selected.length + ' bulletin(s) PDF'
-                : 'Générer tous les bulletins de la classe'">
+                : 'Générer tous les Bulletins'">
+            </span>
+        </button>
+
+        <button type="submit"
+                formaction="{{ route('bulletins.bulk-honor-rolls') }}"
+                formtarget="_blank"
+                :disabled="!canGenerateHonorRolls"
+                :class="canGenerateHonorRolls
+                    ? 'opacity-100 cursor-pointer hover:shadow-md'
+                    : 'opacity-40 cursor-not-allowed'"
+                class="flex items-center gap-2 px-6 py-3 rounded-xl text-white
+                       text-sm font-bold transition-all"
+                style="background-color:#C8A415;">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                      d="M8 21h8m-4-4v4m-7-8h14l2-8-5 3-4-6-4 6-5-3 2 8z"/>
+            </svg>
+            <span x-text="loadingStudents
+                ? 'Calcul des élèves éligibles…'
+                : (selected.length > 0
+                    ? 'Générer les tableaux d’honneur (' + selectedHonorRollCount + ')'
+                    : 'Générer les tableaux d’honneur (' + honorRollCount + ')')">
             </span>
         </button>
 
@@ -278,7 +323,7 @@
             </svg>
             <span x-text="selected.length > 0
                 ? 'Envoyer ' + selected.length + ' bulletins par WhatsApp'
-                : 'Envoyer les bulletins de la classe par WhatsApp'">
+                : 'Envoyer les bulletins par WhatsApp'">
             </span>
         </button>
         @endcan
@@ -299,7 +344,7 @@
             </svg>
             <span x-text="selected.length > 0
                 ? 'Générer ' + selected.length + ' livret(s) scolaire(s)'
-                : 'Générer tous les livrets de la classe'">
+                : 'Générer tous les Livrets'">
             </span>
         </button>
     </div>
@@ -319,6 +364,7 @@ function bulletinForm() {
         sequenceId:      '',
         trimesterId:     '',
         students:        [],
+        honorRollCount:  0,
         selected:        [],
         allSelected:     false,
         loadingStudents: false,
@@ -334,6 +380,18 @@ function bulletinForm() {
 
         get canSubmit() {
             return !!this.classId && this.periodSelected;
+        },
+
+        get selectedHonorRollCount() {
+            if (this.selected.length === 0) return this.honorRollCount;
+            const selectedIds = new Set(this.selected.map(id => String(id)));
+            return this.students.filter(student =>
+                selectedIds.has(String(student.id)) && student.honor_roll_eligible
+            ).length;
+        },
+
+        get canGenerateHonorRolls() {
+            return this.canSubmit && !this.loadingStudents && this.selectedHonorRollCount > 0;
         },
 
         // ── Filtre des classes selon la section choisie ───────────────────
@@ -352,14 +410,21 @@ function bulletinForm() {
             if (this.classId && current && current.hidden) {
                 this.classId = '';
                 this.students = [];
+                this.honorRollCount = 0;
                 this.selected = [];
             }
         },
 
         async onClassChange() {
             this.students = [];
+            this.honorRollCount = 0;
             this.selected = [];
             this.allSelected = false;
+            if (!this.classId) return;
+            await this.loadStudents();
+        },
+
+        async onPeriodChange() {
             if (!this.classId) return;
             await this.loadStudents();
         },
@@ -367,15 +432,24 @@ function bulletinForm() {
         async loadStudents() {
             this.loadingStudents = true;
             try {
+                const params = new URLSearchParams({
+                    class_id: this.classId,
+                    type: this.type,
+                });
+                if (this.sequenceId) params.set('sequence_id', this.sequenceId);
+                if (this.trimesterId) params.set('trimester_id', this.trimesterId);
                 const res = await fetch(
-                    `{{ route('bulletins.api.students') }}?class_id=${this.classId}`,
+                    `{{ route('bulletins.api.students') }}?${params.toString()}`,
                     { headers: { 'X-Requested-With': 'XMLHttpRequest' } }
                 );
+                if (!res.ok) throw new Error('Impossible de calculer les moyennes des élèves.');
                 const data = await res.json();
                 this.students = data.students || [];
+                this.honorRollCount = data.honor_roll_count || 0;
             } catch (e) {
                 console.error('Erreur chargement élèves :', e);
                 this.students = [];
+                this.honorRollCount = 0;
             } finally {
                 this.loadingStudents = false;
             }

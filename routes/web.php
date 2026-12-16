@@ -716,12 +716,14 @@ Route::middleware(['auth', 'permission:view-bulletins'])
     ->group(function () {
         Route::get('/', [BulletinController::class, 'index'])->name('index');
 
+        Route::get('/{enrollment}/honor-roll', [BulletinController::class, 'honorRoll'])->name('honor-roll');
         Route::get('/{enrollment}',     [BulletinController::class, 'show'])->name('show');
         Route::get('/{enrollment}/pdf', [BulletinController::class, 'pdf'])->name('pdf');
         Route::get('/api/students',     [BulletinController::class, 'apiStudents'])->name('api.students');
 
         Route::middleware('permission:manage-bulletins')->group(function () {
             Route::post('/bulk-pdf', [BulletinController::class, 'bulkPdf'])->name('bulk-pdf');
+            Route::post('/bulk-honor-rolls', [BulletinController::class, 'bulkHonorRolls'])->name('bulk-honor-rolls');
         });
     });
 

@@ -2,7 +2,11 @@
 
 @section('title', 'Préparation du document')
 @section('page-title', 'Préparation du document')
-@section('page-subtitle', $export->document_type === 'bulletins' ? 'Bulletins scolaires' : 'Livrets scolaires')
+@section('page-subtitle', match($export->document_type) {
+    'bulletins' => 'Bulletins scolaires',
+    'honor_rolls' => 'Tableaux d’honneur',
+    default => 'Livrets scolaires',
+})
 
 @section('content')
 <div class="mx-auto max-w-2xl py-8" x-data="bulkExportProgress(@js(route('bulk-exports.status', $export)), @js(route('bulk-exports.open', $export)))" x-init="poll()">

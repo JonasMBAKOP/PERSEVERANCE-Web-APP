@@ -699,6 +699,8 @@
         padding: 2px 5px;
         text-align: center;
         flex: 1;
+        -webkit-print-color-adjust: exact;
+        print-color-adjust: exact;
     }
     .work-badge .wbfr { font-weight: 700; font-size: 7px; color: #111827; }
     .work-badge .wben { font-size: 5.5px; color: #9CA3AF; font-style: italic; }

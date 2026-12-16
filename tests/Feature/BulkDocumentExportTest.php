@@ -7,6 +7,7 @@ use App\Models\AcademicYear;
 use App\Models\BulkDocumentExport;
 use App\Models\ClassGroup;
 use App\Models\Level;
+use App\Models\SchoolSetting;
 use App\Models\Section;
 use App\Models\Student;
 use App\Models\StudentEnrollment;
@@ -28,6 +29,15 @@ class BulkDocumentExportTest extends TestCase
 
         $user = User::factory()->create();
         $user->assignRole('super-admin');
+        Storage::fake('public');
+        $image = base64_decode(
+            'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jKs8AAAAASUVORK5CYII=',
+            true
+        );
+        $this->assertNotFalse($image);
+        Storage::disk('public')->put('school/logo.png', $image);
+        Storage::disk('public')->put('students/photos/student.png', $image);
+        SchoolSetting::instance()->update(['logo' => 'school/logo.png']);
         $year = AcademicYear::factory()->create(['is_active' => true]);
         $section = Section::factory()->create();
         $level = Level::factory()->create(['section_id' => $section->id]);
@@ -36,7 +46,7 @@ class BulkDocumentExportTest extends TestCase
             'level_id' => $level->id,
             'name' => 'Bulk Export Class',
         ]);
-        $student = Student::factory()->create();
+        $student = Student::factory()->create(['photo' => 'students/photos/student.png']);
         StudentEnrollment::factory()->create([
             'student_id' => $student->id,
             'academic_year_id' => $year->id,
@@ -77,10 +87,9 @@ class BulkDocumentExportTest extends TestCase
         $bulletinExport->refresh();
         $this->assertSame('completed', $bulletinExport->status);
         Storage::disk('local')->assertExists($bulletinExport->output_path);
-        $this->assertStringContainsString(
-            'BULLETIN',
-            Storage::disk('local')->get($bulletinExport->output_path)
-        );
+        $bulletinHtml = Storage::disk('local')->get($bulletinExport->output_path);
+        $this->assertStringContainsString('BULLETIN', $bulletinHtml);
+        $this->assertSame(2, substr_count($bulletinHtml, 'data:image/png;base64,'));
         $this->get(route('bulk-exports.open', $bulletinExport))
             ->assertOk()
             ->assertHeader('cache-control', 'no-store, private');

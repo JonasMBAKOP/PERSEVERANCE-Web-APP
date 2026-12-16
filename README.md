@@ -40,9 +40,13 @@ composer run dev
 
 Ouvrez ensuite `http://127.0.0.1:8100`.
 
-## Génération des bulletins et livrets en masse
+Cette commande démarre le serveur Laravel, le worker des documents et Vite. Pail n’est pas inclus car il nécessite `pcntl`, indisponible sous Windows. Pour suivre le journal sous Windows, utilisez `Get-Content .\storage\logs\laravel.log -Wait`; lancez `php artisan pail` uniquement dans un environnement où `pcntl` est installé.
 
-Les générations sont traitées dans la queue database pour éviter de garder la requête web ouverte pendant tout le calcul. En production, définir `QUEUE_CONNECTION=database` et `DB_QUEUE_RETRY_AFTER=1860`. En développement, `composer run dev` démarre déjà un worker.
+## Génération des bulletins, livrets et tableaux d’honneur
+
+Les bulletins et les livrets sont traités dans la queue database pour éviter de garder la requête web ouverte pendant tout le calcul. En production, définir `QUEUE_CONNECTION=database` et `DB_QUEUE_RETRY_AFTER=1860`. En développement, `composer run dev` démarre déjà un worker.
+
+Les tableaux d’honneur sont générés directement dans la requête web, sans worker ni tâche cron. Le nombre d’élèves éligibles (moyenne minimale de 14/20) est calculé avant l’envoi; seuls ces élèves sont rendus en A4 portrait, deux certificats par page.
 
 En production, configurez un processus persistant avec :
 
