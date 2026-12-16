@@ -42,7 +42,11 @@ class HonorRollExportTest extends TestCase
         Storage::disk('public')->put('school/seal.png', $image);
         Storage::disk('public')->put('students/photos/student.png', $image);
         SchoolSetting::instance()->update([
+            'full_name' => 'École de test francophone',
+            'full_name_en' => 'Perseverance English Academy',
             'logo' => 'school/logo.png',
+            'motto' => 'Devise française',
+            'motto_en' => 'Work and peace',
             'signature_seal' => 'school/seal.png',
         ]);
 
@@ -171,6 +175,8 @@ class HonorRollExportTest extends TestCase
 
         $html = $response->getContent();
         $this->assertSame(2, substr_count($html, 'class="honor-certificate"'));
+        $this->assertStringContainsString('École de test francophone', $html);
+        $this->assertStringContainsString('Devise française', $html);
         $this->assertStringContainsString('PREMIER', $html);
         $this->assertStringContainsString('AUSEUIL', $html);
         $this->assertStringNotContainsString('SOUSSEUIL', $html);
@@ -185,9 +191,10 @@ class HonorRollExportTest extends TestCase
         $this->assertStringContainsString('linear-gradient(135deg, #F0F7F1 0%, #FFF7EF 50%, #F3F8F2 100%)', $html);
         $this->assertStringContainsString('rgba(26, 92, 42, 0.16)', $html);
         $this->assertStringContainsString('rgba(232, 119, 34, 0.16)', $html);
-        $this->assertStringContainsString('width: 52mm;', $html);
-        $this->assertStringContainsString('height: 52mm;', $html);
+        $this->assertStringContainsString('width: 60mm;', $html);
+        $this->assertStringContainsString('height: 60mm;', $html);
         $this->assertStringContainsString('bottom: 8mm;', $html);
+        $this->assertStringContainsString('width: 44mm;', $html);
         $this->assertStringContainsString('font-size: 12pt;', $html);
         $this->assertStringContainsString('font-weight: 800;', $html);
         $this->assertStringContainsString('font-weight: 900;', $html);
@@ -230,6 +237,8 @@ class HonorRollExportTest extends TestCase
         $englishIndividualResponse
             ->assertOk()
             ->assertSee('HONOR ROLL')
+            ->assertSee('Perseverance English Academy')
+            ->assertSee('Work and peace')
             ->assertSee('Awarded for')
             ->assertSee('From the class of')
             ->assertSee('achieved an average of')
@@ -240,7 +249,7 @@ class HonorRollExportTest extends TestCase
             ->assertSee('Sequence 1')
             ->assertSee('in the academic year')
             ->assertSee('CONGRATULATIONS')
-            ->assertSee('THE SCHOOL ADMINISTRATION')
+            ->assertSee('THE DIRECTION')
             ->assertSee('<html lang="en">', false)
             ->assertSee('Print / Save as PDF')
             ->assertSee('Close')
@@ -255,9 +264,12 @@ class HonorRollExportTest extends TestCase
         $englishBulkResponse
             ->assertOk()
             ->assertSee('HONOR ROLL')
+            ->assertSee('Perseverance English Academy')
+            ->assertSee('Work and peace')
             ->assertSee('<html lang="en">', false)
             ->assertSee('Sequence 1')
             ->assertSee('CONGRATULATIONS')
+            ->assertSee('THE DIRECTION')
             ->assertDontSee('TABLEAU D’HONNEUR');
 
         $this->get(route('bulletins.honor-roll', $enrollmentIds['AuSeuil']) . '?' . http_build_query([

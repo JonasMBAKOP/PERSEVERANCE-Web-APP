@@ -9,6 +9,10 @@
         ? \App\Support\InlineImage::fromPublicDisk($school->signature_seal)
         : null;
     $isAnglophone = $classGroup->level?->section?->isAnglophone() ?? false;
+    $schoolName = $isAnglophone
+        ? ($school->full_name_en ?: $school->full_name)
+        : $school->full_name;
+    $schoolMotto = $isAnglophone ? $school->motto_en : $school->motto;
     $rank = $rankInfo['rank'] ?? null;
     $rankNumber = $rank === null ? null : (int) $rank;
     $rankLabel = $rankNumber === null ? '—' : ($rankNumber === 1 ? '1er' : $rankNumber . 'e');
@@ -66,9 +70,9 @@
         @if($logoSrc)
             <img class="honor-logo" src="{{ $logoSrc }}" alt="{{ $isAnglophone ? 'School logo' : 'Logo de l’établissement' }}">
         @endif
-        <h2 class="honor-school-name">{{ $school->full_name }}</h2>
-        @if($school->motto)
-            <div class="honor-motto">{{ $school->motto }}</div>
+        <h2 class="honor-school-name">{{ $schoolName }}</h2>
+        @if($schoolMotto)
+            <div class="honor-motto">{{ $schoolMotto }}</div>
         @endif
         <span class="honor-period-label">{{ $isAnglophone ? 'Awarded for' : 'Inscrit(e) Au' }}</span>
         <h1 class="honor-title">{{ $isAnglophone ? 'HONOR ROLL' : 'TABLEAU D’HONNEUR' }}</h1>
@@ -132,7 +136,7 @@
                     {{ $school->city ? $school->city . ', ' : '' }}le {{ now()->format('d/m/Y') }}
                 @endif
             </div>
-            <div class="honor-principal">{{ $isAnglophone ? 'THE SCHOOL ADMINISTRATION' : 'LA DIRECTION' }}</div>
+            <div class="honor-principal">{{ $isAnglophone ? 'THE DIRECTION' : 'LA DIRECTION' }}</div>
         </div>
     </footer>
 </section>

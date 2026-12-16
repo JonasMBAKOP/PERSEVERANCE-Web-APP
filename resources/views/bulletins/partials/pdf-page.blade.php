@@ -11,32 +11,26 @@
     $agreementLines = $agreementLines->isNotEmpty()
         ? $agreementLines->map(fn ($agreement) => 'N° ' . $agreement->number)
         : collect();
-    $logoSrc = null;
-    if ($school->logo) {
+    $logoSrc = $inlineImages ? ($inlineSchoolLogo ?? null) : null;
+    if (!$inlineImages && $school->logo) {
         $logoPath = str_replace('\\', '/', ltrim($school->logo, '/'));
         $publicDisk = \Illuminate\Support\Facades\Storage::disk('public');
         if ($publicDisk->exists($logoPath)) {
             $storagePath = $publicDisk->path($logoPath);
-            $logoSrc = $inlineImages
-                ? \App\Support\InlineImage::fromPublicDisk($logoPath)
-                : ($isPdf ? $storagePath : asset('storage/' . $logoPath));
+            $logoSrc = $isPdf ? $storagePath : asset('storage/' . $logoPath);
         }
     }
     $fallbackLogoPath = public_path('images/logo.jpg');
-    if (! $logoSrc && file_exists($fallbackLogoPath)) {
-        $logoSrc = $inlineImages
-            ? \App\Support\InlineImage::fromAbsolutePath($fallbackLogoPath)
-            : ($isPdf ? $fallbackLogoPath : asset('images/logo.jpg'));
+    if (!$inlineImages && !$logoSrc && file_exists($fallbackLogoPath)) {
+        $logoSrc = $isPdf ? $fallbackLogoPath : asset('images/logo.jpg');
     }
-    $sealSrc = null;
-    if ($school->signature_seal) {
+    $sealSrc = $inlineImages ? ($inlineSchoolSeal ?? null) : null;
+    if (!$inlineImages && $school->signature_seal) {
         $sealPath = str_replace('\\', '/', ltrim($school->signature_seal, '/'));
         $publicDisk = \Illuminate\Support\Facades\Storage::disk('public');
         if ($publicDisk->exists($sealPath)) {
             $sealFilePath = $publicDisk->path($sealPath);
-            $sealSrc = $inlineImages
-                ? \App\Support\InlineImage::fromPublicDisk($sealPath)
-                : ($isPdf ? $sealFilePath : asset('storage/' . $sealPath));
+            $sealSrc = $isPdf ? $sealFilePath : asset('storage/' . $sealPath);
         }
     }
 
